@@ -1,0 +1,24 @@
+# Cấu hình bot nhồi lính thủ cờ RoK
+adb_path: C:\LDPlayer\LDPlayer14\adb.exe   # tự dò LDPlayer nếu đường dẫn này không có
+serial: emulator-5554                      # mỗi instance LDPlayer một serial (emulator-5556, ...)
+package: com.rok.gp.vn
+
+# Công trình cần nhồi lính (có thể truyền --x --y khi chạy thay cho mục này)
+# target: {x: 564, y: 569}
+
+fill_max: true              # bấm TỐI ĐA trên màn Quân Mới: mỗi đạo mang đủ sức chứa hành quân
+multi_select: false         # bật "Chọn Nhiều": mọi ô trống ra cờ trong 1 lần bấm, nhưng mỗi đạo chỉ mang
+                            # số "Đơn vị quân" game đặt sẵn (thường 20.000), không được TỐI ĐA
+max_marches: 0              # 0 = dùng hết số đạo của acc; đặt 3 nếu muốn chừa lại 2 đạo
+use_field_armies: false     # kéo cả đạo đang về / đứng chờ ngoài bản đồ vào cờ (cẩn thận với đạo đang chở tài nguyên)
+presets: []                 # khi gửi từng đạo: ô đội hình lưu sẵn [1, 2, ...]; [] = đội hình game tự xếp
+min_room: 5000              # sức chứa cứu viện còn trống ít hơn số này thì coi như cờ đã đầy
+
+wait_after_send: 8          # giây nghỉ sau khi gửi quân
+wait_when_full: 20          # giây nghỉ khi cờ đã đầy
+wait_when_queue_full: 15    # giây nghỉ khi không còn ô hành quân trống
+wait_when_no_troops: 30     # giây nghỉ khi trong thành hết lính
+max_errors: 8               # dừng hẳn sau chừng này lỗi liên tiếp
+
+# Điểm chạm quanh tâm màn hình để mở panel công trình (đèo / pháo đài to thì thêm điểm trên tường)
+# tap_points: [[800, 450], [800, 400], [800, 500], [740, 440], [860, 440], [800, 350]]

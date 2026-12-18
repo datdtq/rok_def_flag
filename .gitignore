@@ -1,0 +1,12 @@
+.venv/
+.env
+
+# Generated/runtime state
+.venv*/
+__pycache__/
+*.py[cod]
+runs/
+data/status/
+STOP*
+*.pid
+data/memory_*.db
