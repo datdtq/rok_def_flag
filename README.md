@@ -53,7 +53,21 @@ Log và ảnh từng bước nằm trong `runs/<ngày_giờ>_<tên acc>/`.
 5. **Quân Mới** → (ô đội hình trong `presets` nếu có) → **TỐI ĐA** → **HÀNH QUÂN**.
    Bot không bao giờ bấm **XÓA** (nút TỐI ĐA đổi thành XÓA khi đạo đã đầy). Đội quân 0 lính (thành hết lính)
    thì đóng lại và chờ `wait_when_no_troops` giây.
-6. Nghỉ `wait_after_send` giây rồi lặp lại.
+6. Nghỉ `wait_after_send` giây (mặc định 1) rồi lặp lại.
+
+## Tốc độ
+
+Một vòng nhồi (camera đã ở cờ → bấm cờ → CỨU VIỆN → Chạm để gia nhập → Quân Mới → TỐI ĐA → HÀNH QUÂN)
+mất khoảng **5 giây**; hai đạo gửi liên tiếp mất khoảng **12 giây** (đo thật 18/12/2026: 5,4 s và 5,1 s mỗi vòng).
+Bản đầu tiên mất khoảng 47 giây mỗi vòng.
+
+Bot nhanh nhờ:
+- Nhận nút bằng so khớp mẫu ảnh (`defbot/assets/buttons/`, vài ms) thay vì đọc chữ cả vùng (~1 giây mỗi lần).
+- Chỉ đọc chữ một dòng ở vùng cố định (sức chứa, hàng đợi, đội quân: 20–400 ms). Khi trong cờ đã có quân, nội dung
+  bảng CỨU VIỆN dịch xuống, nên bot thử vài độ lệch dọc và nhớ độ lệch lần trước.
+- Chờ tới khi nút kế tiếp hiện ra thay vì ngủ cố định; không lưu ảnh khi thành công (bật `save_shots: true` để lưu).
+
+Mỗi lần chụp màn hình qua ADB mất ~0,35 giây; phần lớn 5 giây còn lại là chờ game chạy hiệu ứng mở bảng.
 
 Mỗi vòng gửi một đạo đầy quân. Với `multi_select: true`, bot bật **Chọn Nhiều** để mọi ô trống ra cờ trong một lần
 bấm, nhưng khi đó mỗi đạo chỉ mang số "Đơn vị quân" game đặt sẵn (trên acc thử là 20.000), không được TỐI ĐA.
@@ -65,6 +79,8 @@ bấm, nhưng khi đó mỗi đạo chỉ mang số "Đơn vị quân" game đ�
   tức là quân đang trên đường cũng được tính vào sức chứa.
 - Giới hạn `--max-marches` dừng đúng chỗ ("hết ô hành quân trống").
 - Đóng màn Quân Mới ở cả hai chế độ (nút X dời sang trái khi bật Chọn Nhiều).
+- Bản nhanh: chạy liên tục, gửi 2 đạo liên tiếp (161.700 và 154.000 quân), sức chứa đọc đúng
+  341.000 → 502.700 → 656.700, dừng đúng ở `--max-marches 4`.
 
 Chưa thử: cờ đầy thật, đèo / pháo đài đang bị đánh, `--field`, nhiều giả lập cùng lúc, nhánh "thành hết lính".
 
@@ -77,7 +93,7 @@ defbot/bot.py      quy trình nhồi lính
 defbot/device.py   ADB: chụp, chạm, vuốt (từ rok_ai_agent_1)
 defbot/hud.py      đọc loại màn hình, tọa độ, số đạo, huy hiệu đạo quân (từ rok_ai_agent_1)
 defbot/text.py     chuẩn hóa chữ OCR
-defbot/assets/     mẫu nút điều hướng và huy hiệu đạo quân
+defbot/assets/     mẫu nút điều hướng, huy hiệu đạo quân và các nút CỨU VIỆN / gia nhập / Quân Mới / TỐI ĐA / HÀNH QUÂN
 ```
 
 Mọi tọa độ màn hình tính theo khung chuẩn 1600×900.

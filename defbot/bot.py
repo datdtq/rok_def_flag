@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import re
 import time
+from pathlib import Path
 
 import cv2
 
@@ -45,11 +46,23 @@ PRESET_BTNS = {1: (1380, 291), 2: (1380, 359), 3: (1380, 427), 4: (1380, 495),
 SELECT_BADGES = (1548, 130, 890)     # cột huy hiệu các đạo trong bảng "Hàng đợi k/N"
 CARD_REGION = (1120, 150, 1410, 900)
 
+# Vùng tìm nút / dòng chữ cố định (x1, y1, x2, y2)
+PANEL_REGION = (100, 150, 1500, 800)     # panel công trình trên bản đồ (hiện bên trái hoặc phải)
+DIALOG_REGION = (160, 100, 1440, 880)    # bảng CỨU VIỆN
+QUEUE_REGION = (1000, 0, 1600, 330)      # bảng "Hàng đợi k/N" (nút Quân Mới)
+MARCH_REGION = (560, 700, 1500, 870)     # hàng nút dưới của màn Quân Mới
+MAX_REGION = (560, 730, 1220, 860)
+CAPACITY_LINE = (600, 238, 1190, 274)    # "Sức Chứa Cứu Viện: a/b"
+TITLE_LINE = (440, 138, 900, 178)        # tên công trình trong bảng CỨU VIỆN (cùng độ lệch với dòng sức chứa)
+QUEUE_LINE = (1440, 12, 1600, 50)        # "Hàng đợi k/N"
+TROOPS_LINE = (760, 618, 1000, 650)      # "Đội quân: a/b" (gửi 1 đạo)
+TROOPS_LINE_MULTI = (620, 618, 860, 650)  # (Chọn Nhiều: màn dịch trái)
+
+BUTTONS = {k: cv2.imread(str(Path(__file__).resolve().parent / "assets" / "buttons" / f"{k}.png"))
+           for k in ("cuuvien", "gianhap", "quanmoi", "toida", "hanhquan")}
+
 # Điểm chạm quanh tâm màn hình (sau khi tìm tọa độ, công trình nằm giữa màn hình).
 DEFAULT_TAP_POINTS = [(800, 450), (800, 400), (800, 500), (740, 440), (860, 440), (800, 350)]
-
-STRUCTURE_WORDS = ("colienminh", "phaodai", "duongham", "deo", "thanhtri", "trungtam", "thanhluy",
-                   "cong", "dentho", "thap")
 
 
 class Stop(Exception):
@@ -74,6 +87,7 @@ class DefBot:
         self._log = open(self.run_dir / "log.txt", "a", encoding="utf-8")
         self._shot = 0
         self._preset_i = 0
+        self._cap_dy = 0
         self.target: tuple[int, int] | None = None
         self.stats = {"cycles": 0, "sent_marches": 0, "full": 0, "queue_full": 0, "errors": 0}
 
@@ -225,26 +239,48 @@ class DefBot:
             self.recover()
         return False
 
+    # ---------- nhận diện nhanh: mẫu ảnh nút + đọc chữ một dòng ----------
+    def find_btn(self, frame, key: str, region=None, thr: float = 0.85):
+        """Tâm nút `key` (mẫu trong assets/buttons) trên khung hình, hoặc None. Mất vài ms."""
+        x1, y1, x2, y2 = region or (0, 0, 1600, 900)
+        tpl = BUTTONS[key]
+        res = cv2.matchTemplate(frame[y1:y2, x1:x2], tpl, cv2.TM_CCOEFF_NORMED)
+        _, score, _, loc = cv2.minMaxLoc(res)
+        if score < thr:
+            return None
+        return x1 + loc[0] + tpl.shape[1] // 2, y1 + loc[1] + tpl.shape[0] // 2
+
+    def wait_btn(self, key: str, region=None, timeout: float = 3.0):
+        """Chụp liên tục tới khi thấy nút. Trả (frame, (x, y) | None)."""
+        end = time.time() + timeout
+        while True:
+            frame = self.dev.capture()
+            pos = self.find_btn(frame, key, region)
+            if pos or time.time() > end:
+                return frame, pos
+
+    def line_text(self, frame, x1, y1, x2, y2, scale: float = 1.0) -> str:
+        """Đọc MỘT dòng chữ trong vùng cắt cố định (bỏ bước dò chữ: ~20-60 ms thay vì ~1 s)."""
+        img = frame[y1:y2, x1:x2]
+        if scale != 1.0:
+            img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        res, _ = self.hud.ocr(img, use_det=False, use_cls=False)
+        return norm(" ".join(str(r[0]) for r in (res or [])))
+
     # ---------- panel công trình ----------
     def find_reinforce_button(self, frame):
-        """Panel công trình đang mở -> (vị trí nút CỨU VIỆN, tiêu đề panel), không thì None."""
-        rows = self.texts(frame, 100, 150, 1500, 800)
-        btn = [(cx, cy) for cx, cy, t in rows if t in ("cuuvien", "tangvien") or re.fullmatch(r"c.uvien", t)]
-        if not btn:
-            return None
-        title = next((t for _, _, t in rows if any(w in t for w in STRUCTURE_WORDS)), "?")
-        return btn[0], title
+        """Panel công trình đang mở -> (vị trí nút CỨU VIỆN, ""), không thì None."""
+        pos = self.find_btn(frame, "cuuvien", PANEL_REGION)
+        return (pos, "") if pos else None
 
     def open_structure_panel(self):
         points = [tuple(p) for p in (self.cfg.get("tap_points") or DEFAULT_TAP_POINTS)]
         for px, py in points:
             self.check_stop()
             self.dev.tap(px, py)
-            time.sleep(1.3)
-            frame = self.dev.capture()
-            hit = self.find_reinforce_button(frame)
-            if hit:
-                return hit
+            frame, pos = self.wait_btn("cuuvien", PANEL_REGION, timeout=1.6)
+            if pos:
+                return pos, ""
             rows = [t for _, _, t in self.texts(frame, 100, 150, 1500, 800)]
             if any(t in ("tancong", "dotkich", "tieuthu") for t in rows):
                 self.save(frame, "not_ours")
@@ -263,18 +299,31 @@ class DefBot:
         self.save(self.dev.capture(), "no_reinforce_btn")
         return None
 
-    def read_capacity(self, rows):
-        for _, _, t in rows:
+    def read_capacity(self, frame):
+        """(đang có, tối đa) của "Sức Chứa Cứu Viện" và tên công trình, hoặc (None, "").
+        Khi cờ đã có quân, nội dung bảng dịch xuống: thử vài độ lệch dọc, ưu tiên độ lệch lần trước."""
+        x1, y1, x2, y2 = CAPACITY_LINE
+        offsets = [self._cap_dy] + [d for d in (0, 30, 60, 90, -30) if d != self._cap_dy]
+        for dy in offsets:
+            t = self.line_text(frame, x1, y1 + dy, x2, y2 + dy)
             # OCR hay đọc số 0 thành chữ o: "0/1.50o.000"
-            m = re.search(r"succhuacuuvien[:;.]?([\do.,]+)/([\do.,]+)", t)
+            m = re.search(r"cuuvien[:;.]?([\do.,]+)/([\do.,]+)", t)
             if m:
-                return parse_int(m.group(1).replace("o", "0")), parse_int(m.group(2).replace("o", "0"))
-        return None
+                a, b = parse_int(m.group(1).replace("o", "0")), parse_int(m.group(2).replace("o", "0"))
+                if a is not None and b:
+                    self._cap_dy = dy
+                    tx1, ty1, tx2, ty2 = TITLE_LINE
+                    return (a, b), self.line_text(frame, tx1, ty1 + dy, tx2, ty2 + dy)
+        return None, ""
 
     # ---------- gửi quân ----------
     def read_queue(self, frame):
-        for _, _, t in self.texts(frame, 1380, 0, 1600, 110):
-            m = re.search(r"hangdoi(\d)/(\d)", t)
+        """(đang dùng, tối đa) của "Hàng đợi k/N". Khung đầu có thể chụp lúc bảng còn đang hiện: chụp lại vài lần."""
+        for i in range(4):
+            if i:
+                time.sleep(0.2)
+                frame = self.dev.capture()
+            m = re.search(r"hangdoi(\d)/(\d)", self.line_text(frame, *QUEUE_LINE, scale=2.0))
             if m:
                 return int(m.group(1)), int(m.group(2))
         return None
@@ -302,42 +351,46 @@ class DefBot:
         return False
 
     def multi_on(self, frame) -> bool:
-        """Màn Quân Mới đang ở chế độ Chọn Nhiều? (cột "Chọn Nhiều" hiện ở mép phải)"""
+        """Màn Quân Mới đang ở chế độ Chọn Nhiều? Khi đó cả màn dịch trái: HÀNH QUÂN ở x~1020 thay vì ~1160."""
+        pos = self.find_btn(frame, "hanhquan", MARCH_REGION)
+        if pos:
+            return pos[0] < 1090
         return any("chonnhieu" in t for _, _, t in self.texts(frame, 1290, 120, 1600, 185))
 
     def close_dialog(self):
-        """Đóng bảng CỨU VIỆN / Quân Mới. Ở chế độ Chọn Nhiều nút X dời sang trái."""
+        """Đóng bảng CỨU VIỆN / Quân Mới (nhận bằng mẫu nút). Ở chế độ Chọn Nhiều nút X dời sang trái."""
         for _ in range(3):
             frame = self.dev.capture()
-            title = self.dialog_title(frame)
-            if "cuuvien" not in title and "quanmoi" not in title:
+            if self.find_btn(frame, "hanhquan", MARCH_REGION):
+                self.dev.tap(*(MULTI_CLOSE if self.multi_on(frame) else DIALOG_CLOSE))
+            elif self.find_btn(frame, "gianhap", DIALOG_REGION):
+                self.dev.tap(*DIALOG_CLOSE)
+            else:
                 return
-            self.dev.tap(*(MULTI_CLOSE if self.multi_on(frame) else DIALOG_CLOSE))
-            time.sleep(1.0)
-
-    def march_button(self, frame):
-        rows = self.texts(frame, 560, 700, 1500, 870)
-        hits = [(cx, cy) for cx, cy, t in rows if re.fullmatch(r"hanh.?uan.*", t)]
-        return hits[0] if len(hits) == 1 else None
+            time.sleep(0.6)
 
     def send_new_armies(self, quanmoi_pos, free: int) -> int:
-        """Quân Mới -> (Chọn Nhiều | ô đội hình + TỐI ĐA) -> HÀNH QUÂN. Trả số đạo đã gửi."""
+        """Quân Mới -> (Chọn Nhiều | ô đội hình + TỐI ĐA) -> HÀNH QUÂN.
+        Trả số đạo đã gửi, 0 nếu không gửi, -1 nếu trong thành hết lính."""
         self.dev.tap(*quanmoi_pos)
-        frame, march_pos, _ = self.wait_text(lambda t: re.fullmatch(r"hanh.?uan.*", t) is not None,
-                                             (560, 700, 1500, 870), timeout=6.0)
+        frame, march_pos = self.wait_btn("hanhquan", MARCH_REGION, timeout=4.0)
         if march_pos is None:
             self.save(frame, "no_hanhquan")
             self.log("   không thấy nút HÀNH QUÂN; đóng màn Quân Mới")
             self.close_dialog()
             return 0
         want_multi = bool(self.cfg.get("multi_select")) and free > 1
-        on = self.multi_on(frame)
+        on = march_pos[0] < 1090
         if on != want_multi:
             # game nhớ trạng thái ô Chọn Nhiều giữa các lần mở: chỉ chạm khi cần đổi
             self.dev.tap(*(MULTI_BOX_ON if on else MULTI_BOX))
-            time.sleep(1.5)
-            frame = self.dev.capture()
-            on = self.multi_on(frame)
+            end = time.time() + 2.5
+            while time.time() < end:
+                frame = self.dev.capture()
+                pos = self.find_btn(frame, "hanhquan", MARCH_REGION)
+                if pos and (pos[0] < 1090) == want_multi:
+                    march_pos, on = pos, want_multi
+                    break
             if on != want_multi:
                 self.log(f"   không {'bật' if want_multi else 'tắt'} được Chọn Nhiều; giữ nguyên")
         if not on:
@@ -346,23 +399,26 @@ class DefBot:
                 slot = presets[self._preset_i % len(presets)]
                 self._preset_i += 1
                 self.dev.tap(*PRESET_BTNS[slot])
-                time.sleep(1.2)
+                time.sleep(0.8)
+                frame = self.dev.capture()
             if self.cfg.get("fill_max", True):
-                # TỐI ĐA nạp đầy quân cho đạo. Khi đã đầy, nút này thành XÓA: không bao giờ bấm XÓA.
-                rows = self.texts(self.dev.capture(), 560, 730, 1220, 860)
-                btn = [(cx, cy) for cx, cy, t in rows if t == "toida"]
+                # TỐI ĐA nạp đầy quân cho đạo; khi đã đầy, nút này thành XÓA (mẫu không khớp) -> không bấm.
+                btn = self.find_btn(frame, "toida", MAX_REGION)
                 if btn:
-                    self.dev.tap(*btn[0])
-                    time.sleep(1.0)
-        frame = self.dev.capture()
-        march_pos = self.march_button(frame) or march_pos
+                    self.dev.tap(*btn)
+                    end = time.time() + 1.5
+                    while time.time() < end:
+                        frame = self.dev.capture()
+                        if not self.find_btn(frame, "toida", MAX_REGION):
+                            break
+        troops_line = self.line_text(frame, *(TROOPS_LINE_MULTI if on else TROOPS_LINE))
         troops = cap = None
-        for _, _, t in self.texts(frame, 560, 590, 1220, 720):
-            m = re.search(r"doiquan[:;.]?([\do.,]+)/([\do.,]+)", t)
-            if m:
-                troops = parse_int(m.group(1).replace("o", "0"))
-                cap = parse_int(m.group(2).replace("o", "0"))
-        self.save(frame, "before_march")
+        m = re.search(r"doiquan[:;.]?([\do.,]+)/([\do.,]+)", troops_line)
+        if m:
+            troops = parse_int(m.group(1).replace("o", "0"))
+            cap = parse_int(m.group(2).replace("o", "0"))
+        if self.cfg.get("save_shots"):
+            self.save(frame, "before_march")
         what = f"Chọn Nhiều ({free} ô trống)" if on else "1 đạo"
         if troops == 0:
             self.log("   đội quân 0 lính (trong thành hết lính); đóng màn Quân Mới")
@@ -374,14 +430,14 @@ class DefBot:
             return 0
         self.check_stop()
         self.dev.tap(*march_pos)
-        end = time.time() + 8.0
+        end = time.time() + 6.0
         while time.time() < end:
-            time.sleep(0.6)
             frame = self.dev.capture()
-            if self.hud.read(frame).screen == "world_map" and "quanmoi" not in self.dialog_title(frame) \
-                    and not self.on_select_screen(frame):
+            if self.hud.screen_kind(frame) == "world_map" and not self.find_btn(frame, "hanhquan", MARCH_REGION) \
+                    and not self.find_btn(frame, "quanmoi", QUEUE_REGION):
                 self.log(f"   HÀNH QUÂN: {what}, đội quân {troops}/{cap}")
-                self.save(frame, "sent")
+                if self.cfg.get("save_shots"):
+                    self.save(frame, "sent")
                 return free if on else 1
         self.save(frame, "march_unconfirmed")
         msg = [t for _, _, t in self.texts(frame, 300, 250, 1300, 650)]
@@ -392,6 +448,7 @@ class DefBot:
     # ---------- một vòng nhồi ----------
     def cycle(self) -> str:
         self.stats["cycles"] += 1
+        t0 = time.time()
         x, y = self.target
         if not self.goto(x, y):
             return "error"
@@ -399,38 +456,29 @@ class DefBot:
         if not hit:
             self.log(f"   không mở được panel công trình tại {x},{y} (không thấy nút CỨU VIỆN)")
             return "error"
-        (bx, by), title = hit
-        self.dev.tap(bx, by)
-        frame, _, rows = self.wait_text(lambda t: "succhuacuuvien" in t, (160, 100, 1440, 480), timeout=5.0)
-        rows = self.texts(frame, 160, 100, 1440, 880)
-        # tiêu đề bảng CỨU VIỆN (dòng trên cùng, cạnh ảnh công trình) rõ hơn tiêu đề panel trên bản đồ
-        head = [t for _, cy, t in rows if cy < 185 and len(t) > 3]
-        if head:
-            title = head[0]
-        cap = self.read_capacity(rows)
-        cap_s = f"{cap[0]:,}/{cap[1]:,}".replace(",", ".") if cap and None not in cap else "?"
-        if cap and None not in cap:
-            room = cap[1] - cap[0]
-            if room < self.cfg.get("min_room", 5000):
-                self.log(f"{title}: sức chứa cứu viện {cap_s} -> đã đầy, chờ")
-                self.close_dialog()
-                self.stats["full"] += 1
-                return "full"
-        join = [(cx, cy) for cx, cy, t in rows if "chamdegianhap" in t or t == "gianhap"]
+        self.dev.tap(*hit[0])
+        frame, join = self.wait_btn("gianhap", DIALOG_REGION, timeout=3.0)
+        cap, title = self.read_capacity(frame)
+        title = title or "congtrinh"
+        cap_s = f"{cap[0]:,}/{cap[1]:,}".replace(",", ".") if cap else "?"
+        if cap and cap[1] - cap[0] < self.cfg.get("min_room", 5000):
+            self.log(f"{title}: sức chứa cứu viện {cap_s} -> đã đầy, chờ")
+            self.close_dialog()
+            self.stats["full"] += 1
+            return "full"
         if not join:
             self.save(frame, "no_join")
             self.log(f"{title}: sức chứa {cap_s}, không thấy 'Chạm để gia nhập'; đóng")
             self.close_dialog()
             return "error"
-        self.dev.tap(*join[0])
-        frame, qm_pos, _ = self.wait_text(lambda t: t == "quanmoi", (1000, 0, 1600, 330), timeout=6.0)
+        self.dev.tap(*join)
+        frame, qm_pos = self.wait_btn("quanmoi", QUEUE_REGION, timeout=2.5)
         queue = self.read_queue(frame)
-        if queue is None and qm_pos is None:
-            if not self.on_select_screen(frame):
-                self.save(frame, "no_select")
-                self.log(f"{title}: không mở được bảng hàng đợi")
-                self.recover()
-                return "error"
+        if queue is None and qm_pos is None and not self.on_select_screen(frame):
+            self.save(frame, "no_select")
+            self.log(f"{title}: không mở được bảng hàng đợi")
+            self.recover()
+            return "error"
         used, total = queue if queue else (None, None)
         limit = min(total, self.cfg.get("max_marches") or total) if total else None
         free = (limit - used) if limit is not None else (1 if qm_pos else 0)
@@ -454,10 +502,12 @@ class DefBot:
             self.leave_select()
             self.stats["queue_full"] += 1
             return "queue_full"
-        frame = self.dev.capture()
-        if self.on_select_screen(frame) or "quanmoi" in self.dialog_title(frame):
-            self.recover()
+        if not sent:
+            frame = self.dev.capture()
+            if self.on_select_screen(frame) or self.find_btn(frame, "hanhquan", MARCH_REGION):
+                self.recover()
         self.stats["sent_marches"] += sent
+        self.log(f"   vòng nhồi mất {time.time() - t0:.1f} giây")
         return "sent" if sent else ("dry" if self.dry_run else "error")
 
     def run(self, once: bool = False):
@@ -488,7 +538,7 @@ class DefBot:
                     errors = 0
                 if once:
                     break
-                wait = {"sent": self.cfg.get("wait_after_send", 8),
+                wait = {"sent": self.cfg.get("wait_after_send", 1),
                         "full": self.cfg.get("wait_when_full", 20),
                         "queue_full": self.cfg.get("wait_when_queue_full", 15),
                         "no_troops": self.cfg.get("wait_when_no_troops", 30)}.get(res, 5)
