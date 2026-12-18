@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2
 
 from .device import ROOT, lock_path, open_device, running_pid
 from .hud import HudReader, find_badges
+from . import targets as store
 from .text import norm, parse_int
 
 # ---- tọa độ đã đo trên LDPlayer 1600x900 (khung chuẩn) ----
@@ -53,13 +56,15 @@ QUEUE_REGION = (1000, 0, 1600, 330)      # bảng "Hàng đợi k/N" (nút Quân
 MARCH_REGION = (560, 700, 1500, 870)     # hàng nút dưới của màn Quân Mới
 MAX_REGION = (560, 730, 1220, 860)
 CAPACITY_LINE = (600, 238, 1190, 274)    # "Sức Chứa Cứu Viện: a/b"
+STATUS_LINE = (440, 182, 900, 218)       # "Độ bền: 100% Tình trạng: Khá"
 TITLE_LINE = (440, 138, 900, 178)        # tên công trình trong bảng CỨU VIỆN (cùng độ lệch với dòng sức chứa)
 QUEUE_LINE = (1440, 12, 1600, 50)        # "Hàng đợi k/N"
 TROOPS_LINE = (760, 618, 1000, 650)      # "Đội quân: a/b" (gửi 1 đạo)
 TROOPS_LINE_MULTI = (620, 618, 860, 650)  # (Chọn Nhiều: màn dịch trái)
 
 BUTTONS = {k: cv2.imread(str(Path(__file__).resolve().parent / "assets" / "buttons" / f"{k}.png"))
-           for k in ("cuuvien", "gianhap", "quanmoi", "toida", "hanhquan")}
+           for k in ("cuuvien", "gianhap", "quanmoi", "toida", "hanhquan", "recall", "confirm_yes")}
+GARRISON_REGION = (1180, 480, 1420, 870)  # cột nút gọi về (mũi tên vàng) của các đạo mình trong bảng CỨU VIỆN
 
 # Điểm chạm quanh tâm màn hình (sau khi tìm tọa độ, công trình nằm giữa màn hình).
 DEFAULT_TAP_POINTS = [(800, 450), (800, 400), (800, 500), (740, 440), (860, 440), (800, 350)]
@@ -89,12 +94,19 @@ class DefBot:
         self._preset_i = 0
         self._cap_dy = 0
         self.target: tuple[int, int] | None = None
+        self.target_id: str | None = None      # công trình đã lưu (data/targets.json) đang nhồi
+        self.stop_event = threading.Event()     # giao diện web dừng bot bằng cờ này
+        self.log_lines: deque[str] = deque(maxlen=400)
+        self.state = "rảnh"
+        self.last_info: dict = {}
+        self._miss = 0
         self.stats = {"cycles": 0, "sent_marches": 0, "full": 0, "queue_full": 0, "errors": 0}
 
     # ---------- tiện ích ----------
     def log(self, msg: str):
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
         print(line, flush=True)
+        self.log_lines.append(line)
         self._log.write(line + "\n")
         self._log.flush()
 
@@ -103,6 +115,8 @@ class DefBot:
         cv2.imwrite(str(self.run_dir / f"{self._shot:04d}_{tag}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
     def check_stop(self):
+        if self.stop_event.is_set():
+            raise Stop("lệnh dừng từ giao diện")
         if any(f.exists() for f in self.stop_files):
             raise Stop("thấy file STOP")
 
@@ -284,9 +298,8 @@ class DefBot:
             rows = [t for _, _, t in self.texts(frame, 100, 150, 1500, 800)]
             if any(t in ("tancong", "dotkich", "tieuthu") for t in rows):
                 self.save(frame, "not_ours")
-                self.log("   công trình ở đây không phải của liên minh (thấy nút tấn công); dừng")
                 self.close_map_panel()
-                raise Stop("tọa độ không phải công trình của liên minh mình")
+                self.mark_lost("công trình ở đây không còn của liên minh (panel có nút tấn công)")
             st = self.hud.read(frame)
             if st.screen != "world_map" or (st.has_coords and self.target
                                            and (abs(st.x - self.target[0]) > 2 or abs(st.y - self.target[1]) > 2)):
@@ -313,8 +326,11 @@ class DefBot:
                 if a is not None and b:
                     self._cap_dy = dy
                     tx1, ty1, tx2, ty2 = TITLE_LINE
-                    return (a, b), self.line_text(frame, tx1, ty1 + dy, tx2, ty2 + dy)
-        return None, ""
+                    title = self.line_text(frame, tx1, ty1 + dy, tx2, ty2 + dy)
+                    sx1, sy1, sx2, sy2 = STATUS_LINE
+                    status = self.line_text(frame, sx1, sy1 + dy, sx2, sy2 + dy)
+                    return (a, b), title, status
+        return None, "", ""
 
     # ---------- gửi quân ----------
     def read_queue(self, frame):
@@ -445,6 +461,98 @@ class DefBot:
         self.recover()
         return 0
 
+    # ---------- công trình đã lưu ----------
+    def mark_lost(self, why: str):
+        """Công trình đã chọn không còn: đánh dấu mất và dừng (không nhồi sang chỗ khác)."""
+        self.log(f"MẤT CÔNG TRÌNH: {why}; dừng nhồi")
+        if self.target_id:
+            store.update(self.target_id, lost=True, status=f"mất: {why}", checked=time.strftime("%H:%M:%S"))
+        raise Stop(f"mất công trình: {why}")
+
+    def check_identity(self, title: str, status: str, cap):
+        """Bảng CỨU VIỆN vừa mở có đúng loại công trình đã lưu không; ghi lại sức chứa / tình trạng."""
+        kind = store.kind_of(title)
+        cond = ""
+        m = re.search(r"tinhtrang[:;.]?(.*)$", status or "")
+        if m:
+            cond = m.group(1)
+        dur = re.search(r"doben[:;.]?(\d+)%", status or "")
+        self.last_info = {"title": title, "kind": kind, "capacity": list(cap) if cap else None,
+                          "condition": cond, "durability": int(dur.group(1)) if dur else None,
+                          "time": time.strftime("%H:%M:%S")}
+        if not self.target_id:
+            return
+        saved = store.get(self.target_id) or {}
+        if saved.get("kind") and kind and kind not in ("khac",) and saved["kind"] != kind:
+            self.mark_lost(f"tại {self.target} giờ là '{title}' ({store.KIND_VI.get(kind)}), "
+                           f"không phải {store.KIND_VI.get(saved['kind'])} đã lưu")
+        fields = {"capacity": self.last_info["capacity"], "condition": cond,
+                  "durability": self.last_info["durability"], "checked": self.last_info["time"],
+                  "status": "đang giữ", "lost": False}
+        if not saved.get("kind") and kind:
+            fields["kind"] = kind
+        store.update(self.target_id, **fields)
+
+    def inspect(self) -> dict:
+        """Tới công trình, mở bảng CỨU VIỆN, đọc thông tin rồi đóng. Không gửi quân."""
+        x, y = self.target
+        if not self.goto(x, y):
+            raise RuntimeError(f"không đưa được camera tới {x},{y}")
+        hit = self.open_structure_panel()
+        if not hit:
+            raise RuntimeError(f"không thấy công trình của liên minh tại {x},{y} (không có nút CỨU VIỆN)")
+        self.dev.tap(*hit[0])
+        frame, _ = self.wait_btn("gianhap", DIALOG_REGION, timeout=3.0)
+        cap, title, status = self.read_capacity(frame)
+        self.check_identity(title, status, cap)
+        self.close_dialog()
+        self.log(f"Kiểm tra {x},{y}: {self.last_info}")
+        return self.last_info
+
+    # ---------- gọi quân về ----------
+    def recall_all(self, limit: int = 9) -> int:
+        """Gọi mọi đạo của mình đang đồn trú ở công trình về thành. Trả số đạo đã gọi.
+        Chỉ đạo của mình mới có nút mũi tên vàng; đạo đội trưởng đồn trú có thêm hộp xác nhận "CÓ"."""
+        x, y = self.target
+        done = 0
+        misses = 0
+        while done < limit and misses < 2:
+            self.check_stop()
+            if not self.goto(x, y):
+                break
+            hit = self.open_structure_panel()
+            if not hit:
+                break
+            self.dev.tap(*hit[0])
+            frame, _ = self.wait_btn("gianhap", DIALOG_REGION, timeout=3.0)
+            pos = self.find_btn(frame, "recall", GARRISON_REGION, thr=0.8)
+            if not pos:
+                # danh sách dài: kéo lên để thấy các đạo bên dưới
+                self.dev.swipe(800, 800, 800, 520)
+                time.sleep(0.8)
+                frame = self.dev.capture()
+                pos = self.find_btn(frame, "recall", GARRISON_REGION, thr=0.8)
+            if not pos:
+                misses += 1
+                self.close_dialog()
+                continue
+            if self.dry_run:
+                self.log(f"   [dry-run] sẽ gọi về đạo ở hàng y={pos[1]}")
+                self.close_dialog()
+                return 0
+            self.dev.tap(*pos)
+            frame, yes = self.wait_btn("confirm_yes", (300, 500, 1300, 760), timeout=1.5)
+            if yes:
+                self.dev.tap(*yes)          # "Đội quân của ngài là đội trưởng đồn trú ... rời khỏi?" -> CÓ
+                time.sleep(0.8)
+            done += 1
+            misses = 0
+            self.log(f"   đã gọi về {done} đạo")
+            time.sleep(0.8)
+            self.close_dialog()
+        self.log(f"Gọi quân về: {done} đạo rời {x},{y}")
+        return done
+
     # ---------- một vòng nhồi ----------
     def cycle(self) -> str:
         self.stats["cycles"] += 1
@@ -454,11 +562,17 @@ class DefBot:
             return "error"
         hit = self.open_structure_panel()
         if not hit:
-            self.log(f"   không mở được panel công trình tại {x},{y} (không thấy nút CỨU VIỆN)")
+            self._miss += 1
+            self.log(f"   không mở được panel công trình tại {x},{y} (không thấy nút CỨU VIỆN, lần {self._miss})")
+            if self._miss >= self.cfg.get("lost_after_misses", 3):
+                self.mark_lost(f"không còn công trình của liên minh tại {x},{y} sau {self._miss} lần thử "
+                               f"(bị đốt mất / bị phá / bị chiếm?)")
             return "error"
+        self._miss = 0
         self.dev.tap(*hit[0])
         frame, join = self.wait_btn("gianhap", DIALOG_REGION, timeout=3.0)
-        cap, title = self.read_capacity(frame)
+        cap, title, status = self.read_capacity(frame)
+        self.check_identity(title, status, cap)
         title = title or "congtrinh"
         cap_s = f"{cap[0]:,}/{cap[1]:,}".replace(",", ".") if cap else "?"
         if cap and cap[1] - cap[0] < self.cfg.get("min_room", 5000):
@@ -536,6 +650,10 @@ class DefBot:
                     self.recover()
                 else:
                     errors = 0
+                self.state = {"sent": "vừa gửi quân, nhồi tiếp", "full": "cờ đã đầy, chờ",
+                              "queue_full": "hết ô hành quân trống, chờ đạo chết / về",
+                              "no_troops": "trong thành hết lính, chờ", "dry": "chạy thử xong một vòng",
+                              "error": f"lỗi ({errors} lần liên tiếp), thử lại"}.get(res, res)
                 if once:
                     break
                 wait = {"sent": self.cfg.get("wait_after_send", 1),
@@ -547,7 +665,8 @@ class DefBot:
             self.log(f"Dừng: {e or 'Ctrl+C'}")
         finally:
             self.log(f"Thống kê: {self.stats}")
-            try:
-                lock_path(self.name).unlink()
-            except OSError:
-                pass
+            if not getattr(self, "keep_lock", False):
+                try:
+                    lock_path(self.name).unlink()
+                except OSError:
+                    pass

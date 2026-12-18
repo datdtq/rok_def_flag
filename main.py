@@ -23,6 +23,7 @@ if __name__ == "__main__":
     ap.add_argument("--max-marches", type=int, help="số đạo tối đa được đưa ra cờ (ghi đè config)")
     ap.add_argument("--single", action="store_true", help="gửi từng đạo một, không dùng Chọn Nhiều")
     ap.add_argument("--field", action="store_true", help="kéo cả đạo đang về / đứng chờ ngoài bản đồ vào cờ")
+    ap.add_argument("--recall", action="store_true", help="gọi mọi đạo của mình đang ở công trình về thành rồi thoát")
     ap.add_argument("--once", action="store_true", help="chỉ chạy một vòng")
     ap.add_argument("--dry-run", action="store_true", help="làm mọi bước nhưng không bấm HÀNH QUÂN")
     args = ap.parse_args()
@@ -49,4 +50,7 @@ if __name__ == "__main__":
         bot.target = (int(cfg["target"]["x"]), int(cfg["target"]["y"]))
     else:
         raise SystemExit("Cần tọa độ công trình: --x X --y Y, hoặc --here, hoặc target trong config.yaml")
-    bot.run(once=args.once)
+    if args.recall:
+        bot.recall_all()
+    else:
+        bot.run(once=args.once)

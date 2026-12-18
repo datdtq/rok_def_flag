@@ -18,6 +18,7 @@ wait_after_send: 1          # giây nghỉ sau khi gửi quân (vòng sau bắt 
 wait_when_full: 20          # giây nghỉ khi cờ đã đầy
 wait_when_queue_full: 15    # giây nghỉ khi không còn ô hành quân trống
 wait_when_no_troops: 30     # giây nghỉ khi trong thành hết lính
+lost_after_misses: 3        # công trình đã lưu: chừng này vòng liền không thấy (không có nút CỨU VIỆN) -> đánh dấu MẤT, dừng
 max_errors: 8               # dừng hẳn sau chừng này lỗi liên tiếp
 save_shots: false           # lưu ảnh trước/sau mỗi lần HÀNH QUÂN vào runs/ (chậm hơn một chút)
 

@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chỉ huy nhồi lính thủ cờ</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #171e26; --panel2: #1e2731; --line: #2a3542; --text: #e6edf3; --muted: #8b98a5;
+    --accent: #3b9eff; --ok: #3fb950; --warn: #d29922; --bad: #f85149; --gold: #e3b341;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  .pill { padding: 3px 10px; border-radius: 99px; font-size: 12px; background: var(--panel2); color: var(--muted); }
+  .pill.ok { color: var(--ok); } .pill.bad { color: var(--bad); } .pill.run { color: var(--gold); }
+  main { display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 16px; padding: 16px 20px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel2); color: var(--text); border-radius: 7px; padding: 6px 11px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.danger { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
+  button.small { padding: 3px 8px; font-size: 12px; }
+  input[type=text], input[type=number] { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; width: 100%; }
+  .target { border: 1px solid var(--line); border-radius: 9px; padding: 10px; margin-bottom: 10px; background: var(--panel2); }
+  .target.active { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold) inset; }
+  .target.lost { border-color: var(--bad); }
+  .trow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .tname { font-weight: 600; font-size: 15px; cursor: text; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .kind { font-size: 11px; padding: 1px 7px; border-radius: 99px; background: var(--bg); color: var(--accent); }
+  .bar { height: 8px; border-radius: 99px; background: var(--bg); overflow: hidden; margin: 7px 0 3px; }
+  .bar > div { height: 100%; background: var(--ok); }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .status { font-size: 12px; margin-top: 4px; }
+  .status.lost { color: var(--bad); font-weight: 600; }
+  .add { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .add .name { grid-column: 1 / -1; }
+  .add .btns { grid-column: 1 / -1; display: flex; gap: 6px; }
+  .now { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .now .big { font-size: 16px; font-weight: 600; }
+  .stats { display: flex; gap: 18px; margin-top: 8px; flex-wrap: wrap; }
+  .stats b { font-size: 18px; display: block; }
+  .settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px 18px; }
+  .settings label { display: flex; align-items: center; gap: 8px; }
+  .settings input[type=number] { width: 72px; }
+  .view { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
+  #shot { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; display: block; object-fit: contain; }
+  #log { height: 360px; overflow: auto; background: var(--bg); border-radius: 8px; padding: 8px; font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #log .l-bad { color: var(--bad); } #log .l-ok { color: var(--ok); } #log .l-warn { color: var(--warn); }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--bad); color: #fff; padding: 9px 16px; border-radius: 8px; display: none; }
+  @media (max-width: 1100px) { main { grid-template-columns: minmax(0, 1fr); } .view { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chỉ huy nhồi lính thủ cờ</h1>
+  <span id="conn" class="pill">…</span>
+  <span id="jobpill" class="pill">rảnh</span>
+  <span style="flex:1"></span>
+  <button id="reconnect" class="small" onclick="post('/api/reconnect')" style="display:none">Kết nối lại giả lập</button>
+</header>
+<main>
+  <div class="col">
+    <section>
+      <h2>Công trình đã lưu</h2>
+      <div id="targets"></div>
+      <div class="muted" id="empty" style="display:none">Chưa có công trình nào. Thêm bằng tọa độ hoặc lấy công trình đang ở giữa màn hình game.</div>
+    </section>
+    <section>
+      <h2>Thêm công trình</h2>
+      <div class="add">
+        <input class="name" id="aname" type="text" placeholder="Tên (vd: Cờ cửa đèo cấp 7)">
+        <input id="ax" type="number" placeholder="X" min="0" max="1200">
+        <input id="ay" type="number" placeholder="Y" min="0" max="1200">
+        <div class="btns">
+          <button class="primary" onclick="addXY()">Lưu tọa độ</button>
+          <button onclick="addHere()" title="Mở bản đồ thế giới, để cờ / đèo / pháo đài ở giữa màn hình rồi bấm">Lấy công trình giữa màn hình</button>
+        </div>
+      </div>
+      <p class="muted">Cờ, đèo, pháo đài đứng cố định: bot chỉ nhồi đúng công trình bạn chọn. Nếu ở tọa độ đó không còn công trình của liên minh (bị đốt mất, bị phá, đèo bị chiếm) bot đánh dấu <b style="color:var(--bad)">MẤT</b> và dừng.</p>
+    </section>
+  </div>
+  <div class="col">
+    <section>
+      <div class="now">
+        <div>
+          <div class="muted">Đang làm</div>
+          <div class="big" id="state">rảnh</div>
+          <div class="muted" id="info"></div>
+        </div>
+        <button class="danger" id="stopbtn" onclick="post('/api/stop')">DỪNG</button>
+      </div>
+      <div class="stats" id="stats"></div>
+    </section>
+    <section>
+      <h2>Cài đặt nhồi</h2>
+      <div class="settings">
+        <label>Số đạo tối đa ra cờ <input type="number" id="s_max_marches" min="0" max="9"> <span class="muted">0 = mọi đạo</span></label>
+        <label><input type="checkbox" id="s_fill_max"> Bấm TỐI ĐA (mỗi đạo đầy quân)</label>
+        <label><input type="checkbox" id="s_multi_select"> Chọn Nhiều (mọi ô trống 1 lần bấm)</label>
+        <label><input type="checkbox" id="s_use_field_armies"> Kéo cả đạo đang về / đứng chờ</label>
+        <label>Cờ đầy: chờ <input type="number" id="s_wait_when_full" min="1"> giây</label>
+        <label>Hết ô trống: chờ <input type="number" id="s_wait_when_queue_full" min="1"> giây</label>
+        <label>Báo mất sau <input type="number" id="s_lost_after_misses" min="1" max="10"> lần không thấy</label>
+      </div>
+      <p class="muted" style="margin-bottom:0">Đổi cài đặt có hiệu lực ngay ở vòng nhồi kế tiếp. Chọn Nhiều gửi mỗi đạo theo "Đơn vị quân" game đặt sẵn (thường 20.000), không TỐI ĐA được.</p>
+    </section>
+    <div class="view">
+      <section>
+        <h2>Màn hình game</h2>
+        <img id="shot" alt="">
+      </section>
+      <section>
+        <h2>Nhật ký</h2>
+        <div id="log"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<div id="toast"></div>
+<script>
+const COND = {kha: "Khá", tot: "Tốt", rattot: "Rất tốt", kem: "Kém", dangchay: "Đang cháy", chay: "Đang cháy", hong: "Hỏng"};
+let S = null, settingsDirty = 0;
+const last = {};
+// chỉ vẽ lại khi dữ liệu đổi: vẽ lại liên tục làm mất cú bấm đang dở
+function changed(key, val) { const j = JSON.stringify(val); if (last[key] === j) return false; last[key] = j; return true; }
+const $ = id => document.getElementById(id);
+const fmt = n => n == null ? "?" : n.toLocaleString("vi-VN");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 4000); }
+async function post(url, body) {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+  const j = await r.json().catch(() => ({ok: false, error: "lỗi mạng"}));
+  if (!j.ok) toast(j.error || "lỗi");
+  refresh();
+  return j;
+}
+function addXY() {
+  const x = $("ax").value, y = $("ay").value;
+  if (x === "" || y === "") return toast("Nhập X và Y");
+  post("/api/targets/add", {name: $("aname").value, x, y}).then(j => { if (j.ok) { $("aname").value = $("ax").value = $("ay").value = ""; } });
+}
+function addHere() { post("/api/targets/add_here", {name: $("aname").value}).then(j => { if (j.ok) $("aname").value = ""; }); }
+function rename(id, old) { const n = prompt("Tên mới", old); if (n) post("/api/targets/rename", {id, name: n}); }
+function del(id, name) { if (confirm(`Xóa "${name}" khỏi danh sách? (không ảnh hưởng trong game)`)) post("/api/targets/delete", {id}); }
+function recall(id, name) { if (confirm(`Gọi mọi đạo của bạn ở "${name}" về thành?`)) post("/api/recall", {id}); }
+
+function renderTargets() {
+  if (!changed("targets", [S.targets, S.job, S.job_target])) return;
+  const busy = !!S.job, box = $("targets");
+  $("empty").style.display = S.targets.length ? "none" : "block";
+  box.innerHTML = S.targets.map(t => {
+    const cap = t.capacity, pct = cap && cap[1] ? Math.min(100, 100 * cap[0] / cap[1]) : 0;
+    const active = S.job_target === t.id;
+    const cond = t.condition ? (COND[t.condition] || t.condition) : "";
+    return `<div class="target ${active ? "active" : ""} ${t.lost ? "lost" : ""}">
+      <div class="trow"><span class="tname" ondblclick="rename('${t.id}', '${esc(t.name).replace(/'/g, "")}')" title="Bấm đúp để đổi tên">${esc(t.name)}</span>
+        <span class="kind">${esc(S.kinds[t.kind || ""] || "Chưa rõ")}</span></div>
+      <div class="muted">X:${t.x} Y:${t.y}${cond ? " · tình trạng: " + esc(cond) : ""}${t.durability != null ? " · độ bền " + t.durability + "%" : ""}${t.checked ? " · " + esc(t.checked) : ""}</div>
+      <div class="bar"><div style="width:${pct}%"></div></div>
+      <div class="muted">Sức chứa cứu viện: ${cap ? fmt(cap[0]) + " / " + fmt(cap[1]) : "chưa đọc"}</div>
+      <div class="status ${t.lost ? "lost" : ""}">${t.lost ? "MẤT — " : ""}${esc(t.status || "")}</div>
+      <div class="actions">
+        ${active && S.job === "nhoi" ? `<button class="danger small" onclick="post('/api/stop')">Dừng nhồi</button>`
+          : `<button class="primary small" ${busy || t.lost ? "disabled" : ""} onclick="post('/api/start', {id: '${t.id}'})">Nhồi lính</button>`}
+        <button class="small" ${busy ? "disabled" : ""} onclick="post('/api/inspect', {id: '${t.id}'})">Kiểm tra</button>
+        <button class="small" ${busy ? "disabled" : ""} onclick="recall('${t.id}', '${esc(t.name).replace(/'/g, "")}')">Gọi quân về</button>
+        ${t.lost ? `<button class="small" onclick="post('/api/targets/reset', {id: '${t.id}'})">Đặt lại</button>` : ""}
+        <button class="small" ${active ? "disabled" : ""} onclick="del('${t.id}', '${esc(t.name).replace(/'/g, "")}')">Xóa</button>
+      </div></div>`;
+  }).join("");
+}
+
+function renderSettings() {
+  if (settingsDirty > Date.now()) return;
+  for (const [k, v] of Object.entries(S.settings)) {
+    const el = $("s_" + k); if (!el || el === document.activeElement) continue;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
+  }
+}
+document.querySelectorAll("[id^=s_]").forEach(el => el.addEventListener("change", () => {
+  settingsDirty = Date.now() + 1500;
+  const k = el.id.slice(2);
+  post("/api/settings", {[k]: el.type === "checkbox" ? el.checked : Number(el.value || 0)});
+}));
+
+function renderLog() {
+  if (!changed("log", S.log)) return;
+  const box = $("log"), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  box.innerHTML = S.log.map(l => {
+    const c = /MẤT|lỗi|Lỗi|không /.test(l) ? "l-bad" : /HÀNH QUÂN|gọi về|đã lưu|Đã lưu/.test(l) ? "l-ok" : /Dừng|chờ/.test(l) ? "l-warn" : "";
+    return `<div class="${c}">${esc(l)}</div>`;
+  }).join("");
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+async function refresh() {
+  try { S = await (await fetch("/api/status")).json(); } catch { $("conn").textContent = "mất kết nối giao diện"; $("conn").className = "pill bad"; return; }
+  $("conn").textContent = S.connected ? "giả lập: đã kết nối" : (S.error || "chưa kết nối");
+  $("conn").className = "pill " + (S.connected ? "ok" : "bad");
+  $("reconnect").style.display = S.connected ? "none" : "";
+  const jobs = {nhoi: "đang nhồi lính", recall: "đang gọi quân về", inspect: "đang kiểm tra", add_here: "đang lưu công trình"};
+  $("jobpill").textContent = S.job ? jobs[S.job] : "rảnh";
+  $("jobpill").className = "pill " + (S.job ? "run" : "");
+  $("state").textContent = S.state || "rảnh";
+  const li = S.last_info || {};
+  $("info").textContent = li.capacity ? `Lần đọc cuối ${li.time}: sức chứa ${fmt(li.capacity[0])}/${fmt(li.capacity[1])}${li.condition ? ", tình trạng " + (COND[li.condition] || li.condition) : ""}` : "";
+  $("stopbtn").disabled = !S.job;
+  const st = S.stats || {};
+  if (changed("stats", st)) $("stats").innerHTML = [["Đạo đã gửi", st.sent_marches], ["Vòng", st.cycles], ["Cờ đầy", st.full], ["Hết ô trống", st.queue_full], ["Lỗi", st.errors]]
+    .map(([k, v]) => `<div><b>${v ?? 0}</b><span class="muted">${k}</span></div>`).join("");
+  renderTargets(); renderSettings(); renderLog();
+}
+function shot() {
+  const img = new Image();
+  img.onload = () => { $("shot").src = img.src; setTimeout(shot, 1200); };
+  img.onerror = () => setTimeout(shot, 3000);
+  img.src = "/shot.jpg?t=" + Date.now();
+}
+refresh(); setInterval(refresh, 1000); shot();
+</script>
+</body>
+</html>

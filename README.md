@@ -22,7 +22,39 @@ py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-## Chạy
+## Giao diện chỉ huy (khuyên dùng)
+
+```powershell
+.venv\Scripts\python dashboard.py
+```
+
+Mở http://127.0.0.1:8770 trên trình duyệt. Trên giao diện:
+
+- **Công trình đã lưu**: cờ, đèo và pháo đài đứng cố định, nên chỉ cần lưu tọa độ một lần (lưu trong
+  `data/targets.json`). Thêm bằng X/Y, hoặc mở bản đồ thế giới với công trình ở giữa màn hình rồi bấm
+  **Lấy công trình giữa màn hình**. Bot tự đọc loại công trình (Cờ liên minh / Pháo đài / Đèo), sức chứa,
+  độ bền và tình trạng. Bấm đúp vào tên để đổi tên.
+- **Nhồi lính**: bot chỉ nhồi đúng công trình đã chọn, không bao giờ tự chuyển sang công trình khác.
+- **Kiểm tra**: tới công trình, đọc sức chứa và tình trạng, không gửi quân.
+- **Gọi quân về**: gọi mọi đạo của mình đang đồn trú ở công trình đó về thành. Đạo đội trưởng đồn trú
+  có thêm hộp "LƯU Ý"; bot tự bấm CÓ.
+- **DỪNG**: dừng việc đang chạy ở bước kế tiếp.
+- **Cài đặt nhồi**: số đạo tối đa, TỐI ĐA, Chọn Nhiều, thời gian chờ. Có hiệu lực ngay ở vòng kế tiếp.
+- Màn hình game (cập nhật mỗi ~1 giây), số đạo đã gửi và nhật ký trực tiếp.
+
+**Khi mất công trình.** Cờ có thể bị đốt mất (địch đánh lúc dập lửa còn cooldown), bị R4/R5 phá; đèo có thể
+bị chiếm khi toàn bộ quân đồn trú bị đánh sập. Bot nhận ra theo hai cách:
+
+1. Bấm vào tọa độ mà không thấy nút **CỨU VIỆN** liên tiếp `lost_after_misses` lần (mặc định 3), hoặc panel có
+   nút tấn công (công trình đã thuộc liên minh khác).
+2. Bảng CỨU VIỆN hiện loại công trình khác với loại đã lưu (ví dụ chỗ cờ cũ giờ là cờ mới của ai đó).
+
+Khi đó công trình bị đánh dấu **MẤT** (viền đỏ) và bot dừng. Nếu công trình vẫn còn (ví dụ do lag), bấm **Đặt lại**.
+Bot không bao giờ tiêu gem dập lửa.
+
+Chỉ một việc chạy một lúc. Giao diện và dòng lệnh không chạy cùng lúc trên một acc.
+
+## Chạy bằng dòng lệnh
 
 Lấy tọa độ cờ: bấm vào cờ trong game, tọa độ hiện ở đầu panel (ví dụ `X:564 Y:569`).
 
@@ -33,6 +65,7 @@ Lấy tọa độ cờ: bấm vào cờ trong game, tọa độ hiện ở đầ
 | Chỉ dùng 3 đạo, chừa lại các đạo khác | `.venv\Scripts\python main.py --x 564 --y 569 --max-marches 3` |
 | Kéo cả đạo đang về / đứng chờ ngoài bản đồ vào cờ | thêm `--field` |
 | Gửi bằng "Chọn Nhiều" (mọi ô trống trong 1 lần bấm) | đặt `multi_select: true` trong `config.yaml` |
+| Gọi mọi đạo của mình ở công trình về thành | `.venv\Scripts\python main.py --x 564 --y 569 --recall` |
 | Chạy thử, không bấm HÀNH QUÂN | thêm `--dry-run --once` |
 | Giả lập / acc khác | `--serial emulator-5556` hoặc `--config configs\acc2.yaml` |
 
@@ -82,18 +115,26 @@ bấm, nhưng khi đó mỗi đạo chỉ mang số "Đơn vị quân" game đ�
 - Bản nhanh: chạy liên tục, gửi 2 đạo liên tiếp (161.700 và 154.000 quân), sức chứa đọc đúng
   341.000 → 502.700 → 656.700, dừng đúng ở `--max-marches 4`.
 
-Chưa thử: cờ đầy thật, đèo / pháo đài đang bị đánh, `--field`, nhiều giả lập cùng lúc, nhánh "thành hết lính".
+- Gọi về 4 đạo đang ở cờ, kể cả đạo đội trưởng đồn trú (hộp LƯU Ý → CÓ).
+- Giao diện: lưu cờ, Kiểm tra (Cờ liên minh, `0/1.500.000`, tình trạng Khá, độ bền 100%), Nhồi lính 1 đạo
+  (177.000 quân, 5,3 giây), DỪNG, Gọi quân về. Lưu một tọa độ trống làm "cờ giả": sau 3 lần không thấy nút
+  CỨU VIỆN bot đánh dấu MẤT và tự dừng.
+
+Chưa thử: cờ đầy thật, cờ bị đốt mất thật / đèo bị chiếm thật, nhận diện chữ "Đèo" / "Pháo đài" trên bảng CỨU VIỆN, đèo / pháo đài đang bị đánh, `--field`, nhiều giả lập cùng lúc, nhánh "thành hết lính".
 
 ## Cấu trúc
 
 ```
+dashboard.py       giao diện web chỉ huy (http://127.0.0.1:8770)
 main.py            dòng lệnh
+defbot/ui.html     trang giao diện
+defbot/targets.py  danh sách công trình đã lưu (data/targets.json)
 config.yaml        cấu hình (serial ADB, số đạo, thời gian chờ...)
 defbot/bot.py      quy trình nhồi lính
 defbot/device.py   ADB: chụp, chạm, vuốt (từ rok_ai_agent_1)
 defbot/hud.py      đọc loại màn hình, tọa độ, số đạo, huy hiệu đạo quân (từ rok_ai_agent_1)
 defbot/text.py     chuẩn hóa chữ OCR
-defbot/assets/     mẫu nút điều hướng, huy hiệu đạo quân và các nút CỨU VIỆN / gia nhập / Quân Mới / TỐI ĐA / HÀNH QUÂN
+defbot/assets/     mẫu nút điều hướng, huy hiệu đạo quân và các nút CỨU VIỆN / gia nhập / Quân Mới / TỐI ĐA / HÀNH QUÂN / gọi về / CÓ
 ```
 
 Mọi tọa độ màn hình tính theo khung chuẩn 1600×900.

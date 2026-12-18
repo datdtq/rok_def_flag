@@ -10,3 +10,7 @@ data/status/
 STOP*
 *.pid
 data/memory_*.db
+
+# danh sách công trình và cài đặt của giao diện (riêng từng máy)
+data/targets.json
+data/ui_settings.json
